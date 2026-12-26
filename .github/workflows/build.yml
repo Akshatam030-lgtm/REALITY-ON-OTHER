@@ -1,0 +1,358 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - uses: actions/cache@v4
+        with: { path: ~/.android/debug.keystore, key: myai-keystore }
+      - name: Code banao
+        run: |
+          mkdir -p app/src/main/java/com/akshatam/myai app/src/main/assets
+          cat > settings.gradle <<'XEOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          XEOF
+          cat > app/build.gradle <<'XEOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.akshatam.myai'
+            compileSdk 34
+            defaultConfig { applicationId 'com.akshatam.myai'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          XEOF
+          cat > app/src/main/AndroidManifest.xml <<'XEOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <application android:label="My AI" android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
+              <activity android:name=".Main" android:exported="true" android:screenOrientation="sensorLandscape"
+                android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XEOF
+          cat > app/src/main/java/com/akshatam/myai/Main.java <<'XEOF'
+          package com.akshatam.myai;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.*;
+          import android.view.*;
+          import android.view.inputmethod.InputMethodManager;
+          import android.webkit.*;
+          import android.widget.*;
+          import java.io.InputStream;
+          import java.util.*;
+
+          public class Main extends Activity {
+            static final String BASE = "https://app.local/";
+            FrameLayout root, pages, full; LinearLayout tabBar, menu; View cursor; WebView tracker, cur;
+            final ArrayList<WebView> tabs = new ArrayList<>();
+            ValueCallback<Uri[]> chooser; WebChromeClient.CustomViewCallback fullCb;
+            float x, y, sx, sy; boolean split, caps; LinearLayout keys; long down; boolean pinched, dragging, menuDone; String facing = "environment";
+
+            int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+            String asset(String n) {
+              try (InputStream in = getAssets().open(n)) { return new Scanner(in, "UTF-8").useDelimiter("\\A").next(); }
+              catch (Exception e) { return ""; }
+            }
+            Button button(LinearLayout bar, String text, Runnable r) {
+              Button b = new Button(this); b.setText(text); b.setAllCaps(false);
+              b.setOnClickListener(v -> r.run()); bar.addView(b); return b;
+            }
+
+            @Override public void onCreate(Bundle s) {
+              super.onCreate(s);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              root = new FrameLayout(this) {
+                // VR box: poori screen do baar, chhoti karke
+                @Override protected void dispatchDraw(android.graphics.Canvas c) {
+                  if (!split) { super.dispatchDraw(c); return; }
+                  c.drawColor(0xFF000000);
+                  for (int eye = 0; eye < 2; eye++) {
+                    c.save(); c.translate(eye * getWidth() / 2f, getHeight() / 4f); c.scale(0.5f, 0.5f);
+                    super.dispatchDraw(c); c.restore();
+                  }
+                  postInvalidateOnAnimation();
+                }
+              };
+              LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
+              tabBar = new LinearLayout(this); pages = new FrameLayout(this);
+              HorizontalScrollView top = new HorizontalScrollView(this); top.addView(tabBar);
+              col.addView(top);
+              col.addView(pages, new LinearLayout.LayoutParams(-1, 0, 1));
+              LinearLayout dock = new LinearLayout(this);
+              TextClock clock = new TextClock(this); clock.setPadding(dp(12), 0, dp(12), 0); dock.addView(clock);
+              button(dock, "+ New tab", () -> newTab(null));
+              button(dock, "VR box", () -> { split = !split; root.invalidate(); });
+              button(dock, "360 Reality", () -> newTab("app:reality"));
+              button(dock, "YouTube", () -> newTab("https://m.youtube.com"));
+              button(dock, "Chrome", () -> newTab("https://www.google.com"));
+              button(dock, "ChatGPT", () -> newTab("https://chatgpt.com"));
+              button(dock, "Gemini", () -> newTab("https://gemini.google.com"));
+              button(dock, "Claude", () -> newTab("https://claude.ai"));
+              button(dock, "Gallery", () -> newTab("app:gallery"));
+              button(dock, "Keyboard", () -> {
+                boolean show = keys.getVisibility() != View.VISIBLE;
+                keys.setVisibility(show ? View.VISIBLE : View.GONE);
+                // apna keyboard khula ho to phone wala band
+                int f = WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+                if (show) { ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(), 0);
+                  getWindow().addFlags(f); cur.requestFocus(); }
+                else getWindow().clearFlags(f);
+              });
+              button(dock, "Menu", this::showMenu);
+              button(dock, "Camera badlo", () -> { facing = facing.equals("user") ? "environment" : "user"; track(); });
+              button(dock, "Help", () -> Toast.makeText(this,
+                "Chutki: left click\nChutki + haath hilao: scroll\nChutki hold: right click menu\nDono haath chutki: zoom", Toast.LENGTH_LONG).show());
+              keys = new LinearLayout(this); keys.setOrientation(LinearLayout.VERTICAL); keys.setVisibility(View.GONE);
+              for (String line : new String[]{"1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm.@/?"}) {
+                LinearLayout row = new LinearLayout(this);
+                for (char ch : line.toCharArray()) key(row, "" + ch, () -> type("" + (caps ? Character.toUpperCase(ch) : ch)));
+                keys.addView(row);
+              }
+              LinearLayout last = new LinearLayout(this);
+              key(last, "Shift", () -> caps = !caps);
+              key(last, "Space", () -> type(" "));
+              key(last, "Delete", () -> press(KeyEvent.KEYCODE_DEL));
+              key(last, "Enter", () -> press(KeyEvent.KEYCODE_ENTER));
+              keys.addView(last); col.addView(keys);
+              HorizontalScrollView bottom = new HorizontalScrollView(this); bottom.addView(dock);
+              col.addView(bottom);
+              root.addView(col);
+              menu = new LinearLayout(this); menu.setOrientation(LinearLayout.VERTICAL);
+              menu.setBackgroundColor(0xEE071A2B); menu.setVisibility(View.GONE);
+              button(menu, "Peeche", () -> cur.goBack());
+              button(menu, "Aage", () -> cur.goForward());
+              button(menu, "Reload", () -> cur.reload());
+              button(menu, "Tab baayein", () -> move(-1));
+              button(menu, "Tab daayein", () -> move(1));
+              button(menu, "Tab band karo", this::closeTab);
+              button(menu, "Menu band", () -> {});
+              for (int i = 0; i < menu.getChildCount(); i++) {
+                Button b = (Button) menu.getChildAt(i); b.setOnTouchListener((v, e) -> {
+                  if (e.getAction() == MotionEvent.ACTION_UP) v.post(() -> menu.setVisibility(View.GONE));
+                  return false; });
+              }
+              root.addView(menu, new FrameLayout.LayoutParams(dp(200), -2, Gravity.CENTER));
+              full = new FrameLayout(this); full.setVisibility(View.GONE); root.addView(full);
+              tracker = new WebView(this);
+              tracker.getSettings().setJavaScriptEnabled(true);
+              tracker.getSettings().setMediaPlaybackRequiresUserGesture(false);
+              tracker.addJavascriptInterface(this, "App");
+              tracker.setWebChromeClient(new WebChromeClient() {
+                @Override public void onPermissionRequest(PermissionRequest r) { r.grant(r.getResources()); }
+              });
+              root.addView(tracker, new FrameLayout.LayoutParams(dp(110), dp(82), Gravity.TOP | Gravity.END));
+              cursor = new View(this); cursor.setBackgroundColor(0xFFFFB000); cursor.setElevation(dp(30));
+              root.addView(cursor, new FrameLayout.LayoutParams(dp(14), dp(14)));
+              setContentView(root);
+              newTab(null);
+              if (checkSelfPermission("android.permission.CAMERA") == 0) track();
+              else requestPermissions(new String[]{"android.permission.CAMERA"}, 1);
+            }
+            @Override public void onRequestPermissionsResult(int c, String[] p, int[] g) {
+              if (g.length > 0 && g[0] == 0) track();
+            }
+            void track() {
+              tracker.loadDataWithBaseURL(BASE, asset("tracker.html").replace("FACING", facing), "text/html", "utf-8", null);
+            }
+
+            void key(LinearLayout row, String text, Runnable r) {
+              Button b = button(row, text, r); b.setFocusable(false); b.setMinWidth(0); b.setMinimumWidth(0);
+              b.setLayoutParams(new LinearLayout.LayoutParams(0, dp(38), 1)); b.setPadding(0, 0, 0, 0);
+            }
+            void type(String s) {
+              KeyEvent[] ev = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(s.toCharArray());
+              if (ev != null) for (KeyEvent e : ev) cur.dispatchKeyEvent(e);
+            }
+            void press(int code) {
+              cur.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+              cur.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            }
+
+            void newTab(String url) {
+              WebView w = new WebView(this);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
+              s.setBuiltInZoomControls(true); s.setDisplayZoomControls(false);
+              s.setUseWideViewPort(true); s.setLoadWithOverviewMode(true);
+              CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
+              w.setOnLongClickListener(v -> pinched);
+              LinearLayout item = new LinearLayout(this);
+              Button title = button(item, "Naya tab", () -> select(w));
+              button(item, "X", () -> { select(w); closeTab(); });
+              w.setTag(item);
+              w.setWebViewClient(new WebViewClient() {
+                @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  String u = r.getUrl().toString();
+                  if (u.startsWith("app:")) { local(v, u.substring(4)); return true; }
+                  return !u.startsWith("http");
+                }
+              });
+              w.setWebChromeClient(new WebChromeClient() {
+                @Override public void onReceivedTitle(WebView v, String t) {
+                  title.setText(t.length() > 14 ? t.substring(0, 14) : t); }
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (chooser != null) chooser.onReceiveValue(null);
+                  chooser = cb; startActivityForResult(p.createIntent(), 2); return true; }
+                @Override public void onShowCustomView(View v, CustomViewCallback cb) {
+                  fullCb = cb; full.addView(v); full.setVisibility(View.VISIBLE); }
+                @Override public void onHideCustomView() { full.removeAllViews(); full.setVisibility(View.GONE); }
+              });
+              tabs.add(w); tabBar.addView(item); pages.addView(w);
+              if (url == null) w.loadDataWithBaseURL(BASE, asset("home.html"), "text/html", "utf-8", null);
+              else if (url.startsWith("app:")) local(w, url.substring(4));
+              else w.loadUrl(url);
+              select(w);
+            }
+            void local(WebView w, String n) { w.loadDataWithBaseURL(BASE, asset(n + ".html"), "text/html", "utf-8", null); }
+            void select(WebView w) {
+              cur = w;
+              for (WebView t : tabs) {
+                t.setVisibility(t == w ? View.VISIBLE : View.GONE);
+                ((View) t.getTag()).setAlpha(t == w ? 1f : 0.5f);
+              }
+            }
+            void closeTab() {
+              int i = tabs.indexOf(cur); WebView w = cur;
+              tabs.remove(i); tabBar.removeView((View) w.getTag()); pages.removeView(w); w.destroy();
+              if (tabs.isEmpty()) newTab(null); else select(tabs.get(Math.max(0, i - 1)));
+            }
+            void move(int by) {
+              int i = tabs.indexOf(cur), j = i + by;
+              if (j < 0 || j >= tabs.size()) return;
+              Collections.swap(tabs, i, j);
+              View v = (View) cur.getTag(); tabBar.removeView(v); tabBar.addView(v, j);
+            }
+            void showMenu() { menu.setVisibility(View.VISIBLE); }
+
+            void touch(int action, float px, float py) {
+              MotionEvent e = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, px, py, 0);
+              e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+              root.dispatchTouchEvent(e); e.recycle();
+            }
+            // tracker.html se aata hai
+            @JavascriptInterface public void hand(float nx, float ny, boolean pinch) {
+              runOnUiThread(() -> {
+                x += (nx * root.getWidth() - x) * 0.5f; y += (ny * root.getHeight() - y) * 0.5f;
+                cursor.setX(x - dp(7)); cursor.setY(y - dp(7));
+                if (pinch && !pinched) {
+                  pinched = true; dragging = menuDone = false; sx = x; sy = y;
+                  down = SystemClock.uptimeMillis(); touch(MotionEvent.ACTION_DOWN, sx, sy);
+                } else if (pinch && !menuDone) {
+                  if (Math.hypot(x - sx, y - sy) > dp(24)) dragging = true;
+                  if (dragging) touch(MotionEvent.ACTION_MOVE, x, y);
+                  else if (SystemClock.uptimeMillis() - down > 900) {
+                    menuDone = true; touch(MotionEvent.ACTION_CANCEL, sx, sy); showMenu(); }
+                } else if (!pinch && pinched) {
+                  pinched = false;
+                  if (!menuDone) touch(MotionEvent.ACTION_UP, dragging ? x : sx, dragging ? y : sy);
+                }
+              });
+            }
+            @JavascriptInterface public void zoom(float f) {
+              runOnUiThread(() -> {
+                if (pinched && !menuDone) { menuDone = true; touch(MotionEvent.ACTION_CANCEL, x, y); }
+                cur.zoomBy(Math.max(0.8f, Math.min(1.25f, f)));
+              });
+            }
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (req == 2 && chooser != null) {
+                chooser.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data)); chooser = null;
+              }
+            }
+            @Override public void onBackPressed() {
+              if (split) { split = false; root.invalidate(); return; }
+              if (full.getVisibility() == View.VISIBLE) fullCb.onCustomViewHidden();
+              if (full.getVisibility() == View.VISIBLE) { full.removeAllViews(); full.setVisibility(View.GONE); }
+              else if (cur.canGoBack()) cur.goBack();
+              else super.onBackPressed();
+            }
+          }
+          XEOF
+          cat > app/src/main/assets/tracker.html <<'XEOF'
+          <body style="margin:0;background:#000"><video id="v" muted playsinline autoplay style="width:100%;height:100%;object-fit:cover"></video>
+          <script type="module">
+          const V = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+          const v = document.getElementById('v'), front = 'FACING' === 'user';
+          v.srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'FACING', width: 640, height: 480 } });
+          await v.play();
+          const lib = await import(V + '/vision_bundle.mjs');
+          const hands = await lib.HandLandmarker.createFromOptions(await lib.FilesetResolver.forVisionTasks(V + '/wasm'), {
+            baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task' },
+            runningMode: 'VIDEO', numHands: 2 });
+          const on = [false, false], map = n => Math.min(1, Math.max(0, (n - 0.15) / 0.7));
+          let gap = 0, x = 0.5, y = 0.5;
+          setInterval(() => {
+            const all = hands.detectForVideo(v, performance.now()).landmarks;
+            all.forEach((l, i) => {
+              const d = (a, b) => Math.hypot((l[a].x - l[b].x) * v.videoWidth, (l[a].y - l[b].y) * v.videoHeight);
+              const r = d(4, 8) / d(0, 9);
+              on[i] = on[i] ? r < 0.5 : r < 0.3;
+            });
+            if (all.length === 2 && on[0] && on[1]) {
+              const g = Math.hypot(all[0][8].x - all[1][8].x, all[0][8].y - all[1][8].y);
+              if (gap) App.zoom(g / gap);
+              gap = g; return;
+            }
+            gap = 0;
+            if (all.length) { x = map(front ? 1 - all[0][8].x : all[0][8].x); y = map(all[0][8].y); }
+            App.hand(x, y, all.length > 0 && on[0]);
+          }, 70);
+          </script>
+          XEOF
+          cat > app/src/main/assets/home.html <<'XEOF'
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>body{background:#071a2b;color:#fff;font:20px sans-serif;text-align:center}a{display:inline-block;width:130px;margin:8px;padding:22px 0;background:#ffb000;color:#071a2b;border-radius:10px;text-decoration:none}</style>
+          <h2>Naya tab</h2>
+          <a href="https://m.youtube.com">YouTube</a><a href="https://www.google.com">Chrome</a><a href="https://chatgpt.com">ChatGPT</a><a href="https://gemini.google.com">Gemini</a><a href="https://claude.ai">Claude</a><a href="app:gallery">Gallery</a><a href="app:reality">360 Reality</a>
+          XEOF
+          cat > app/src/main/assets/gallery.html <<'XEOF'
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <body style="background:#071a2b;color:#fff;font:18px sans-serif">
+          <p>Photo ya video chuno</p><input type="file" multiple accept="image/*,video/*" onchange="for (const f of this.files) { const e = document.createElement(f.type.startsWith('video') ? 'video' : 'img'); e.src = URL.createObjectURL(f); e.controls = true; e.style.width = '100%'; document.body.append(e); }">
+          XEOF
+          cat > app/src/main/assets/reality.html <<'XEOF'
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <body style="margin:0;background:#071a2b;color:#fff;font:16px sans-serif;overflow:hidden;touch-action:none">
+          <input type="file" accept="image/*,video/*" style="position:fixed;top:8px;left:8px;z-index:1;font:inherit">
+          <p style="position:fixed;top:40px;left:8px">360° photo ya video chuno</p>
+          <script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+          const r = new THREE.WebGLRenderer(); r.setSize(innerWidth, innerHeight); document.body.append(r.domElement);
+          const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 100);
+          const ball = new THREE.Mesh(new THREE.SphereGeometry(20, 48, 32).scale(-1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x12598a }));
+          scene.add(ball);
+          const rad = THREE.MathUtils.degToRad, q = new THREE.Quaternion(), e = new THREE.Euler(), spin = new THREE.Quaternion();
+          const fix = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2), Z = new THREE.Vector3(0, 0, 1), Y = new THREE.Vector3(0, 1, 0);
+          let turn = 0, last = null;
+          addEventListener('deviceorientation', o => {
+            if (o.alpha === null) return;
+            e.set(rad(o.beta), rad(o.alpha), -rad(o.gamma), 'YXZ');
+            q.setFromEuler(e).multiply(fix).multiply(spin.setFromAxisAngle(Z, -rad(screen.orientation.angle)));
+          });
+          addEventListener('pointerdown', p => last = p.clientX);
+          addEventListener('pointermove', p => { if (last !== null) { turn += (p.clientX - last) * 0.005; last = p.clientX; } });
+          addEventListener('pointerup', () => last = null);
+          document.querySelector('input').onchange = ev => {
+            const f = ev.target.files[0]; if (!f) return;
+            const url = URL.createObjectURL(f);
+            const show = t => { ball.material.map = t; ball.material.color.set(0xffffff); ball.material.needsUpdate = true; document.querySelector('p').remove(); };
+            if (f.type.startsWith('video')) {
+              const v = document.createElement('video'); v.src = url; v.loop = true; v.playsInline = true; v.play(); show(new THREE.VideoTexture(v));
+            } else new THREE.TextureLoader().load(url, show);
+          };
+          r.setAnimationLoop(() => { cam.quaternion.setFromAxisAngle(Y, turn).multiply(q); r.render(scene, cam); });
+          </script>
+          XEOF
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: MyAI-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+        
