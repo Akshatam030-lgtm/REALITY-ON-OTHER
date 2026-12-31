@@ -37,6 +37,8 @@ class CameraFeed(
     private val onFrame: () -> Unit,
     private val onError: (String) -> Unit,
 ) {
+    private var lastWristX = 0.5f
+    private var lastWristY = 0.5f
     /** While room scanning owns the camera, frames come from outside. */
     private val busy = AtomicBoolean()
     private val worker = Executors.newSingleThreadExecutor()
@@ -225,8 +227,14 @@ class CameraFeed(
 
     private fun handle(result: HandLandmarkerResult, project: (Float, Float, FloatArray, Int) -> Unit) {
         statFrames++
-        val hand = result.landmarks().firstOrNull()
-        val world = result.worldLandmarks().firstOrNull()
+        // With two hands, stay on the one used last so the pointer doesn't jump between them.
+        val main = result.landmarks().indices.minByOrNull { i ->
+            val wrist = result.landmarks()[i][0]
+            hypot(wrist.x() - lastWristX, wrist.y() - lastWristY)
+        } ?: 0
+        val hand = result.landmarks().getOrNull(main)
+        val world = result.worldLandmarks().getOrNull(main)
+        hand?.let { lastWristX = it[0].x(); lastWristY = it[0].y() }
         // Two hands both pinching thumb and index: zoom, and no pointer input.
         val both = result.landmarks().size == 2 && result.worldLandmarks().all { h ->
             fun d(a: Int, b: Int) = hypot(hypot(h[a].x() - h[b].x(), h[a].y() - h[b].y()), h[a].z() - h[b].z())

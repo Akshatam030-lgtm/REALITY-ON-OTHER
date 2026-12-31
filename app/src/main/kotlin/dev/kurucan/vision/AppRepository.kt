@@ -35,7 +35,18 @@ object AppRepository {
     fun load(context: Context): List<AppEntry> {
         val launcher = context.getSystemService(LauncherApps::class.java)
         val collator = Collator.getInstance(Locale.getDefault())
-        return launcher.getActivityList(null, Process.myUserHandle())
+        val sites = listOf(
+            Triple("YouTube Web", "https://m.youtube.com", Color.RED),
+            Triple("Google Web", "https://www.google.com", 0xFF4285F4.toInt()),
+            Triple("ChatGPT Web", "https://chatgpt.com", 0xFF10A37F.toInt()),
+            Triple("Gemini Web", "https://gemini.google.com", 0xFF7B61FF.toInt()),
+        ).map { (name, url, color) ->
+            val front = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+            val paint = android.graphics.Paint(1).apply { this.color = Color.WHITE; textSize = 80f; textAlign = android.graphics.Paint.Align.CENTER }
+            Canvas(front).drawText(name.take(1), SIZE / 2f, SIZE / 2f + 28f, paint)
+            AppEntry(name, "web:$url", true, render(ColorDrawable(color), 0, SIZE), front)
+        }
+        return sites + launcher.getActivityList(null, Process.myUserHandle())
             .filter { it.componentName.packageName != context.packageName }
             .map { info ->
                 val (back, front) = layers(info.getIcon(0) ?: context.packageManager.defaultActivityIcon)

@@ -22,6 +22,7 @@ class AppWindow(val app: AppEntry, startWide: Boolean, private val shell: ShellC
     var hadContent = false
     var hasFrame = false
         private set
+    var web: WebWindow? = null
     var size = 1f
     var movedByUser = false
     /** Distance when placed (meters). */
@@ -47,6 +48,7 @@ class AppWindow(val app: AppEntry, startWide: Boolean, private val shell: ShellC
         pixelW = w
         pixelH = h
         texture.setDefaultBufferSize(pixelW, pixelH)
+        web?.resize(pixelW, pixelH)
         shell.call { it.resizeDisplay(displayId, pixelW, pixelH, DPI) }
     }
 
@@ -81,6 +83,7 @@ class AppWindow(val app: AppEntry, startWide: Boolean, private val shell: ShellC
         lastFlip = now
         pixelW = pixelH.also { pixelH = pixelW }
         texture.setDefaultBufferSize(pixelW, pixelH)
+        web?.resize(pixelW, pixelH)
         shell.call { it.resizeDisplay(displayId, pixelW, pixelH, DPI) }
         return true
     }
@@ -114,6 +117,7 @@ class AppWindow(val app: AppEntry, startWide: Boolean, private val shell: ShellC
     fun touchUp() = if (dragging) send(MotionEvent.ACTION_UP, lastX, lastY) else send(MotionEvent.ACTION_UP, startX, startY)
 
     private fun send(action: Int, x: Float, y: Float) {
+        web?.let { it.touch(action, x.coerceIn(0f, pixelW - 1f), y.coerceIn(0f, pixelH - 1f), downTime); return }
         shell.call { it.touch(displayId, action, x.coerceIn(0f, pixelW - 1f), y.coerceIn(0f, pixelH - 1f), downTime) }
     }
 

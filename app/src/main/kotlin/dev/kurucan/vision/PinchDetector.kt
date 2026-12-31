@@ -32,7 +32,7 @@ class PinchDetector(private val sink: Sink) {
     /** [gap]: thumb-to-middle-finger distance / palm size. Fires once per pinch. */
     fun middle(gap: Float, indexGap: Float) {
         if (gap > OPEN) rightArmed = true
-        else if (rightArmed && !down && gap < CLOSE && indexGap > OPEN) {
+        else if (rightArmed && !down && gap < CLOSE && indexGap > OPEN * 1.5f) {
             rightArmed = false
             sink.onRightClick()
         }

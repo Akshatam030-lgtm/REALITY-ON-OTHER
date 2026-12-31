@@ -139,12 +139,12 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
         view.onResume()
         applyCamera()
         // Reattach app displays that were stopped while in the background.
-        post { s -> s.openWindows().forEach { w -> shell.call { it.setSurface(w.displayId, w.surface) } } }
+        post { s -> s.openWindows().forEach { w -> w.web?.setSurface(w.surface); shell.call { it.setSurface(w.displayId, w.surface) } } }
     }
 
     override fun onStop() {
         // Nothing runs in the background: sensors, camera, GPU and virtual displays stop.
-        post { s -> s.openWindows().forEach { w -> shell.call { it.setSurface(w.displayId, null) } } }
+        post { s -> s.openWindows().forEach { w -> w.web?.setSurface(null); shell.call { it.setSurface(w.displayId, null) } } }
         view.queueEvent(::stopDemo) // finalize the file cleanly (before GL stops)
         camera.configure(passthrough = false, hands = false)
         head.stop()
@@ -250,6 +250,12 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     override fun openWindow(window: AppWindow) {
         val w = window.pixelW
         val h = window.pixelH
+        if (window.app.component.startsWith("web:")) {
+            runOnUiThread {
+                if (!window.closed) window.web = WebWindow(this, window.app.component.removePrefix("web:"), w, h, window.surface)
+            }
+            return
+        }
         io.execute {
             if (window.closed) return@execute
             val error = try {
@@ -272,6 +278,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     }
 
     override fun closeWindow(window: AppWindow) {
+        runOnUiThread { window.web?.release(); window.web = null }
         if (window.displayId >= 0) runCatching { io.execute { shell.call { it.releaseDisplay(window.displayId) } } }
     }
 
@@ -347,7 +354,32 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     private var lookYaw = 0f
     private var lookPitch = 0f
 
+    @Volatile private var mouseUntil = 0L
+    @Volatile private var mouseX = 0f
+    @Volatile private var mouseY = 0f
+
+    private fun trackMouse(e: MotionEvent) {
+        if (e.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) { mouseUntil = 0L; return }
+        mouseX = e.x; mouseY = e.y
+        mouseUntil = android.os.SystemClock.uptimeMillis() + 4000
+    }
+
+    /** The mouse works as a cursor over the view, in headset and screen mode. */
+    private fun mouseAim(s: Scene) {
+        val t = tan(MONO_FOV / 2 * PI / 180).toFloat()
+        val x = (mouseX / width * 2 - 1) * t * width / height
+        val y = (1 - mouseY / height * 2) * t
+        val n = hypot(hypot(x, y), 1f)
+        fun axis(i: Int) = (headM[i] * x + headM[4 + i] * y - headM[8 + i]) / n
+        s.setRay(axis(0), axis(1), axis(2), true)
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        trackMouse(e)
+        if (e.buttonState and MotionEvent.BUTTON_SECONDARY != 0) {
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) post { it.onBack() }
+            return true
+        }
         val action = e.actionMasked
         val x = e.x
         val y = e.y
@@ -384,6 +416,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_HOVER_MOVE) { trackMouse(e); return true }
         if (e.actionMasked != MotionEvent.ACTION_SCROLL) return super.onGenericMotionEvent(e)
         val h = e.getAxisValue(MotionEvent.AXIS_HSCROLL)
         val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
@@ -405,7 +438,10 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
                 if (down && e.repeatCount == 0) post { it.onHome() }
             }
             KeyEvent.KEYCODE_BUTTON_B -> if (down && e.repeatCount == 0) post { it.onBack() }
-            KeyEvent.KEYCODE_BACK -> return super.dispatchKeyEvent(e)
+            KeyEvent.KEYCODE_BACK -> {
+                if (!e.isFromSource(InputDevice.SOURCE_MOUSE)) return super.dispatchKeyEvent(e)
+                if (down && e.repeatCount == 0) post { it.onBack() }
+            }
             else -> {
                 if (gamepad || e.isSystem) return super.dispatchKeyEvent(e)
                 val action = e.action; val code = e.keyCode; val meta = e.metaState
@@ -496,6 +532,7 @@ class VrActivity : ComponentActivity(), GLSurfaceView.Renderer, Scene.Host {
             s.setRay(-headM[8], -headM[9], -headM[10], true)
         } else aim(s)
         s.pointWithHand(headM, dt, stereo, touching)
+        if (android.os.SystemClock.uptimeMillis() < mouseUntil) mouseAim(s)
         s.update(dt)
         if (stereo) drawStereo(s) else drawMono(s)
         recordDemo(s, dt)

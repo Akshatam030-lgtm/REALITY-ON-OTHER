@@ -443,7 +443,7 @@ class Scene(
             setHome(false)
             return
         }
-        if (shell.service == null) {
+        if (shell.service == null && !app.component.startsWith("web:")) {
             if (ShellClient.isReady()) {
                 waiting = app
                 host.reconnect()
@@ -730,7 +730,7 @@ class Scene(
 
     private fun back(win: AppWindow) {
         for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP))
-            shell.call { it.key(win.displayId, action, KeyEvent.KEYCODE_BACK, 0) }
+            if (win.web != null) { if (action == KeyEvent.ACTION_UP) win.web?.back() } else shell.call { it.key(win.displayId, action, KeyEvent.KEYCODE_BACK, 0) }
     }
 
     private fun setHome(visible: Boolean) {
